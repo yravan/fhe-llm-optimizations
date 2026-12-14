@@ -1,0 +1,186 @@
+diff --git a/benchmarks/llama/llama_cerium.py b/benchmarks/llama/llama_cerium.py
+index 12c1411..cf2df28 100644
+--- a/benchmarks/llama/llama_cerium.py
++++ b/benchmarks/llama/llama_cerium.py
+@@ -24,6 +24,10 @@ LlamaPlaintextInputs = {}
+ LlamaCiphertextInputs = {}
+ TEST=True
+ SCALE = 28
++# cerium-breakdown patch (Q3): FFN hidden width of the 1-GPU program, in units of 256-slot ciphertexts.
++FFN_DIM = int(os.environ.get("LLAMA_FFN_DIM", "14336"))
++assert FFN_DIM % 512 == 0, "FFN width must be a multiple of 512 (pairs of 256-wide ciphertexts)"
++FFN_CTS = FFN_DIM // 256
+ 
+ def TestOutput(name,val,predicate=True):
+     if TEST and predicate:
+@@ -145,12 +149,13 @@ def matmul_ct128x4096_pt4096x4096(ct,pt,masks,use_freqs_cis=False):
+ 
+ def matmul_ct128x4096_pt4096x1024(ct,pt,masks,use_freqs_cis=False):
+     return matmul_ct128xHeight_ptHeightxWidth(height=4096,width=1024,ct=ct,pt=pt,masks=masks,use_freqs_cis=use_freqs_cis)
++# cerium-breakdown patch (Q3): the two FFN helpers keep their names but use FFN_DIM.
+ 
+ def matmul_ct128x4096_pt4096x14336(ct,pt,masks,use_freqs_cis=False):
+-    return matmul_ct128xHeight_ptHeightxWidth(height=4096,width=14336,ct=ct,pt=pt,masks=masks,use_freqs_cis=use_freqs_cis)
++    return matmul_ct128xHeight_ptHeightxWidth(height=4096,width=FFN_DIM,ct=ct,pt=pt,masks=masks,use_freqs_cis=use_freqs_cis)
+ 
+ def matmul_ct128x14336_pt14336x4096(ct,pt,masks,use_freqs_cis=False):
+-    return matmul_ct128xHeight_ptHeightxWidth(height=14336,width=4096,ct=ct,pt=pt,masks=masks,use_freqs_cis=use_freqs_cis)
++    return matmul_ct128xHeight_ptHeightxWidth(height=FFN_DIM,width=4096,ct=ct,pt=pt,masks=masks,use_freqs_cis=use_freqs_cis)
+ 
+ 
+ def get_plaintext_inputs_matmul(height,width,name,level,scale,period,remapable):
+@@ -1290,11 +1295,11 @@ def ffn_matmul_vw_function():
+ 
+         masks = {i: getPlaintextInput(f"{prefix}_maskW_{i}",SCALE+SCALE//2,level) for i in [-128,0,128]}
+ 
+-        masks = [masks]*56
++        masks = [masks]*FFN_CTS
+ 
+ 
+ 
+-        ww = get_plaintext_inputs_matmul(height=4096,width=14336,name=f"{prefix}_Ww",level=level,scale=SCALE+SCALE//2,period=256,remapable=True)
++        ww = get_plaintext_inputs_matmul(height=4096,width=FFN_DIM,name=f"{prefix}_Ww",level=level,scale=SCALE+SCALE//2,period=256,remapable=True)
+ 
+         V, W = None, None
+ 
+@@ -1309,17 +1314,17 @@ def ffn_matmul_vw_function():
+         masks_re = {i: getPlaintextInput(f"{prefix}_maskV_re{i}",SCALE+SCALE//2,level) for i in [-128,0,128]}
+         masks_im = {i: getPlaintextInput(f"{prefix}_maskV_im{i}",SCALE+SCALE//2,level) for i in [-128,0,128]}
+ 
+-        masks_reim = [masks_re,masks_im]*28
++        masks_reim = [masks_re,masks_im]*(FFN_CTS // 2)
+ 
+ 
+-        wv = get_plaintext_inputs_matmul(height=4096,width=14336,name=f"{prefix}_Wv",level=level,scale=SCALE+SCALE//2,period=256,remapable=True)
++        wv = get_plaintext_inputs_matmul(height=4096,width=FFN_DIM,name=f"{prefix}_Wv",level=level,scale=SCALE+SCALE//2,period=256,remapable=True)
+         V = matmul_ct128x4096_pt4096x14336(x,wv,masks_reim)
+ 
+-        for i in range(56):
++        for i in range(FFN_CTS):
+             W[i] = W[i].doubleRescale().doubleRescale()
+             FunctionOutput(f"W{i}",W[i])
+ 
+-        for i in range(56):
++        for i in range(FFN_CTS):
+             V[i] = V[i].doubleRescale().doubleRescale()
+             FunctionOutput(f"V{i}",V[i])
+ 
+@@ -1330,8 +1335,8 @@ def ffn_matmul_vw_function():
+ def ffn_matmul_vw(x,block):
+     assert __ffn_matmul_vw_function__ is not None, "Function not defined"
+     outputs = CeriumFunctionCall(__ffn_matmul_vw_function__,{f"X{i}":x[i] for i in range(16)},block)
+-    V = [outputs[f"V{i}"] for i in range(56)]
+-    W = [outputs[f"W{i}"] for i in range(56)]
++    V = [outputs[f"V{i}"] for i in range(FFN_CTS)]
++    W = [outputs[f"W{i}"] for i in range(FFN_CTS)]
+     return V,W
+ 
+ __ffn_matmul_o_function__ = None
+@@ -1339,7 +1344,7 @@ def ffn_matmul_o_function():
+     function = CeriumFunction(f"ffn_matmul_o_1gpu",1,0)
+     with function:
+         prefix = "ffn"
+-        x = [CiphertextArgument(f"X{i}",3*SCALE,6) for i in range(56)]
++        x = [CiphertextArgument(f"X{i}",3*SCALE,6) for i in range(FFN_CTS)]
+         level = x[0].level()
+ 
+         masks_re = {i: getPlaintextInput(f"{prefix}_maskO_re{i}",SCALE+SCALE//2,level) for i in [-128,0,128]}
+@@ -1348,7 +1353,7 @@ def ffn_matmul_o_function():
+         masks_reim = [masks_re,masks_im]*8
+ 
+ 
+-        wo = get_plaintext_inputs_matmul(height=14336,width=4096,name=f"{prefix}_Wo",level=level,scale=SCALE+SCALE//2,period=256,remapable=True)
++        wo = get_plaintext_inputs_matmul(height=FFN_DIM,width=4096,name=f"{prefix}_Wo",level=level,scale=SCALE+SCALE//2,period=256,remapable=True)
+ 
+         O = matmul_ct128x14336_pt14336x4096(x,wo,masks_reim)
+ 
+@@ -1362,7 +1367,7 @@ def ffn_matmul_o_function():
+ 
+ def ffn_matmul_o(x,block):
+     assert __ffn_matmul_o_function__ is not None, "Function not defined"
+-    outputs = CeriumFunctionCall(__ffn_matmul_o_function__,{f"X{i}":x[i] for i in range(56)},block)
++    outputs = CeriumFunctionCall(__ffn_matmul_o_function__,{f"X{i}":x[i] for i in range(FFN_CTS)},block)
+     O = [outputs[f"O{i}"] for i in range(16)]
+     return O
+ 
+@@ -1728,11 +1733,11 @@ def silu(v,w,prefix):
+ def ffn(X,blockID,testOutputPredicate):
+     prefix = "ffn"
+     V,W = ffn_matmul_vw(X,blockID)
+-    for i in range(56):
++    for i in range(FFN_CTS):
+         TestOutput(f"{prefix}_V{i}",V[i],testOutputPredicate)
+         TestOutput(f"{prefix}_W{i}",W[i],testOutputPredicate)
+-    VWSilu = [None]*56
+-    for i in range(0,56,2):
++    VWSilu = [None]*FFN_CTS
++    for i in range(0,FFN_CTS,2):
+         VWSilu[i:i+2] = silu(V[i:i+2],W[i:i+2],prefix)
+         TestOutput(f"{prefix}_VW{i}",VWSilu[i],testOutputPredicate)
+         TestOutput(f"{prefix}_VW{i+1}",VWSilu[i+1],testOutputPredicate)
+diff --git a/benchmarks/llama/llama_models/models/llama3/model_params.py b/benchmarks/llama/llama_models/models/llama3/model_params.py
+index 7672345..c779081 100644
+--- a/benchmarks/llama/llama_models/models/llama3/model_params.py
++++ b/benchmarks/llama/llama_models/models/llama3/model_params.py
+@@ -243,11 +243,11 @@ def row_pack_4096x4096(Mat):
+ 
+ def row_pack_4096x14336(Mat):
+     n, w = Mat.shape
+-    assert w == 14336
++    assert w % 512 == 0  # cerium-breakdown patch (Q3): any FFN width, in 256-wide ciphertexts
+     assert n == 4096
+ 
+-    res = torch.zeros((56,32,SLOTS),device=Mat.device,dtype=Mat.dtype)
+-    for m in range(56):
++    res = torch.zeros((w // 256,32,SLOTS),device=Mat.device,dtype=Mat.dtype)
++    for m in range(w // 256):
+         M = (Mat[:,m*256:m*256+128],Mat[:,m*256 + 128:m*256 + 256])
+         for l in range(2):
+             for i in range(16):
+@@ -260,16 +260,17 @@ def row_pack_4096x14336(Mat):
+ def row_pack_14336x4096(Mat):
+     n, w = Mat.shape
+     assert w == 4096
+-    assert n == 14336
++    assert n % 512 == 0  # cerium-breakdown patch (Q3): any FFN width
++    half = n // 256
+ 
+-    res = torch.zeros((16,112,SLOTS),device=Mat.device,dtype=Mat.dtype)
++    res = torch.zeros((16,2*half,SLOTS),device=Mat.device,dtype=Mat.dtype)
+     for m in range(16):
+         M = (Mat[:,m*256:m*256+128],Mat[:,m*256 + 128:m*256 + 256])
+         for l in range(2):
+-            for i in range(56):
++            for i in range(half):
+                 for j in range(128):
+-                    res[m][i + 56*l][256*j : 128 + 256*j] = M[l % 2][i*256 + j]
+-                    res[m][i + 56*l][128 + 256*j : 256 + 256*j] = M[(l+1) % 2][i*256 + 128 + j]
++                    res[m][i + half*l][256*j : 128 + 256*j] = M[l % 2][i*256 + j]
++                    res[m][i + half*l][128 + 256*j : 256 + 256*j] = M[(l+1) % 2][i*256 + 128 + j]
+     return res
+ 
+ 
+@@ -583,12 +584,12 @@ class FeedForward(nn.Module):
+             Inputs[f"{prefix}_maskV_im{i}"] = ((1j * masks[i]).tolist(),masks_V_scale)
+ 
+ 
+-        for w in range(56):
++        for w in range(w1_packed.shape[0]):
+             for h in range(32):
+                 pts = prepare_pts_matmul_ct128x128_pt128x128(w1_packed[w][h])
+                 for (k,val) in pts.items():
+                     Inputs[f"{prefix}_Wv_{w}_{h}_{k}"] = (val.tolist(),Wv_scale)
+-        for w in range(56):
++        for w in range(w3_packed.shape[0]):
+             for h in range(32):
+                 pts = prepare_pts_matmul_ct128x128_pt128x128(w3_packed[w][h])
+                 for (k,val) in pts.items():
+@@ -602,7 +603,7 @@ class FeedForward(nn.Module):
+         Wo_scale = np.sqrt(Primes[OBootstrapOutLevel-1]/OBootststrapScaleDiv)*Primes[OBootstrapOutLevel-2]
+ 
+         for w in range(16):
+-            for h in range(112):
++            for h in range(w2_packed.shape[1]):
+                 pts = prepare_pts_matmul_ct128x128_pt128x128(w2_packed[w][h])
+                 for (k,val) in pts.items():
+                     Inputs[f"{prefix}_Wo_{w}_{h}_{k}"] = (val.tolist(),Wo_scale)

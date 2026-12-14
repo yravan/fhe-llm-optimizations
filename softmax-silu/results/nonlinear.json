@@ -1,0 +1,364 @@
+{
+ "setup": {
+  "program": "Cerium Llama 3.1-8B prefill, 1 block, 128 tokens",
+  "cerium_checkout": "CMU-CAOS/Cerium 6b48704 + cerium/team-base.patch + cerium/patches",
+  "code": "nonlinear/ at this commit (from our experiment branch at 7ae1992)",
+  "timing": "Cerium's block timer (runner.log 'Average Execution Time'), one timed block per run",
+  "output_check": "decrypted block output vs FP64 block of the same circuit (check_output.py, vs_exact_block_output)",
+  "quality": "Llama 3.2-1B, LoRA 1000 steps on WikiText-2 train unless noted, WikiText-2 test perplexity; he = Cerium circuits emulated in plaintext"
+ },
+ "gpu_scaling": {
+  "a100x1": {
+   "gpu": "A100-SXM4-80GB",
+   "gpus": 1,
+   "block_seconds": 18.396,
+   "bootstrap_ms": 33.0
+  },
+  "b200x1": {
+   "gpu": "B200",
+   "gpus": 1,
+   "block_seconds": 7.485,
+   "bootstrap_ms": 14.3
+  },
+  "h100x1": {
+   "gpu": "H100-SXM",
+   "gpus": 1,
+   "block_seconds": 10.655,
+   "bootstrap_ms": 19.5
+  }
+ },
+ "main": {
+  "baseline_real": {
+   "runs": [
+    {
+     "file": "result-31418008-215834.json",
+     "block_seconds": 18.349,
+     "bootstraps": 184,
+     "gpu": "NVIDIA A100-SXM4-80GB",
+     "node": "node1928",
+     "clock_verdict": "clean"
+    },
+    {
+     "file": "result-31418008-224516.json",
+     "block_seconds": 18.345,
+     "bootstraps": 184,
+     "gpu": "NVIDIA A100-SXM4-80GB",
+     "node": "node1928",
+     "clock_verdict": "clean"
+    },
+    {
+     "file": "result-31418008-230258.json",
+     "block_seconds": 18.345,
+     "bootstraps": 184,
+     "gpu": "NVIDIA A100-SXM4-80GB",
+     "node": "node4501",
+     "clock_verdict": "clean"
+    },
+    {
+     "file": "result-31418008-230906.json",
+     "block_seconds": 19.239,
+     "bootstraps": 184,
+     "gpu": "NVIDIA A100-SXM4-80GB",
+     "node": "node4501",
+     "clock_verdict": "clean"
+    },
+    {
+     "file": "result-31418008-231458.json",
+     "block_seconds": 18.354,
+     "bootstraps": 184,
+     "gpu": "NVIDIA A100-SXM4-80GB",
+     "node": "node4501",
+     "clock_verdict": "clean"
+    }
+   ],
+   "check": {
+    "file": "check-silu.json",
+    "prompt_tokens": 38,
+    "cosine": 0.9991128031237477,
+    "max_relative_error": 0.030193283845031768
+   }
+  },
+  "P3A2c12d7k256_real": {
+   "runs": [
+    {
+     "file": "result-31418008-221917.json",
+     "block_seconds": 14.342,
+     "bootstraps": 86,
+     "gpu": "NVIDIA A100-SXM4-80GB",
+     "node": "node1928",
+     "clock_verdict": "clean"
+    }
+   ],
+   "check": {
+    "file": "check-local-devprimary.json",
+    "prompt_tokens": 38,
+    "cosine": 0.9986342318152809,
+    "max_relative_error": 0.007199591569109472
+   }
+  },
+  "P3A2c12d7k1024_real": {
+   "runs": [
+    {
+     "file": "result-31396866-184920.json",
+     "block_seconds": 14.384,
+     "bootstraps": 85,
+     "gpu": "NVIDIA A100-SXM4-80GB",
+     "node": "node4213",
+     "clock_verdict": "clean"
+    }
+   ],
+   "check": {
+    "file": "check-local-devprimary.json",
+    "prompt_tokens": 38,
+    "cosine": 0.998322391790003,
+    "max_relative_error": 0.01362676135432086
+   }
+  },
+  "stack_P3A2c12d7k256_F3R16d20_real": {
+   "runs": [
+    {
+     "file": "result-31418008-222418.json",
+     "block_seconds": 13.322,
+     "bootstraps": 114,
+     "gpu": "NVIDIA A100-SXM4-80GB",
+     "node": "node1928",
+     "clock_verdict": "clean"
+    }
+   ],
+   "check": {
+    "file": "check-local-devprimary.json",
+    "prompt_tokens": 38,
+    "cosine": 0.9995017260189005,
+    "max_relative_error": 0.013628762860803693
+   }
+  },
+  "P3A2c20g40repackK256dump_real": {
+   "runs": [
+    {
+     "file": "result-31388804-173550.json",
+     "block_seconds": 14.463,
+     "bootstraps": 88,
+     "gpu": "NVIDIA A100-SXM4-80GB",
+     "node": "node4213",
+     "clock_verdict": "clean"
+    }
+   ],
+   "check": {
+    "file": "check-silu.json",
+    "prompt_tokens": 38,
+    "cosine": -2.7402265108688697e-05,
+    "max_relative_error": 4231.83293102053
+   },
+   "bootstrap_error": {
+    "rp_G": {
+     "log2_rms_error": 28.655714922113404,
+     "max_error_over_max_message": 1.1652257112712304e-05
+    },
+    "rp_bs0": {
+     "log2_rms_error": 31.79503905003065,
+     "max_error_over_max_message": 5.0687227278990195e-05
+    },
+    "rp_bs1": {
+     "log2_rms_error": 31.99363606431782,
+     "max_error_over_max_message": 5.10014438705998e-05
+    },
+    "rp_bs2": {
+     "log2_rms_error": 32.3780797700409,
+     "max_error_over_max_message": 7.353672948217671e-05
+    },
+    "rp_bs3": {
+     "log2_rms_error": 32.41123345355234,
+     "max_error_over_max_message": 0.0002011123965295813
+    },
+    "rp_bs4": {
+     "log2_rms_error": 31.08758118463219,
+     "max_error_over_max_message": 0.0010000313314168835
+    },
+    "rp_bs5": {
+     "log2_rms_error": 30.708769573351468,
+     "max_error_over_max_message": 0.0021547754135010215
+    },
+    "rp_bs6": {
+     "log2_rms_error": 27.4565958082852,
+     "max_error_over_max_message": 0.047301832370753895
+    }
+   }
+  }
+ },
+ "other": {
+  "baseline": {
+   "runs": [
+    {
+     "file": "result-31292115-012545.json",
+     "block_seconds": 18.374,
+     "bootstraps": 184,
+     "gpu": "NVIDIA A100-SXM4-80GB",
+     "node": "node4213",
+     "clock_verdict": "clean"
+    },
+    {
+     "file": "result-31292115-034759.json",
+     "block_seconds": 18.366,
+     "bootstraps": 184,
+     "gpu": "NVIDIA A100-SXM4-80GB",
+     "node": "node4213",
+     "clock_verdict": "clean"
+    },
+    {
+     "file": "result-31292115-040000.json",
+     "block_seconds": 18.395,
+     "bootstraps": 184,
+     "gpu": "NVIDIA A100-SXM4-80GB",
+     "node": "node4213",
+     "clock_verdict": "clean"
+    },
+    {
+     "file": "result-31292115-005510.json",
+     "block_seconds": 19.365,
+     "bootstraps": 184,
+     "gpu": "NVIDIA A100 80GB PCIe",
+     "node": "node3902",
+     "clock_verdict": "clean"
+    }
+   ]
+  },
+  "bilinear_glu": {
+   "runs": [
+    {
+     "file": "result-31292115-013120.json",
+     "block_seconds": 16.575,
+     "bootstraps": 184,
+     "gpu": "NVIDIA A100-SXM4-80GB",
+     "node": "node4213",
+     "clock_verdict": "clean"
+    },
+    {
+     "file": "result-31292115-040529.json",
+     "block_seconds": 16.419,
+     "bootstraps": 184,
+     "gpu": "NVIDIA A100-SXM4-80GB",
+     "node": "node4213",
+     "clock_verdict": "clean"
+    },
+    {
+     "file": "result-31325331-080531.json",
+     "block_seconds": 16.381,
+     "bootstraps": 184,
+     "gpu": "NVIDIA A100-SXM4-80GB",
+     "node": "node4213",
+     "clock_verdict": "clean"
+    }
+   ]
+  },
+  "ffn10240": {
+   "runs": [
+    {
+     "file": "result.json",
+     "block_seconds": 17.114,
+     "bootstraps": 176,
+     "gpu": "NVIDIA A100 80GB PCIe",
+     "node": "node3902",
+     "clock_verdict": "clean"
+    }
+   ]
+  },
+  "P1k8": {
+   "runs": [
+    {
+     "file": "result-31325331-074712.json",
+     "block_seconds": 16.235,
+     "bootstraps": 152,
+     "gpu": "NVIDIA A100-SXM4-80GB",
+     "node": "node4213",
+     "clock_verdict": "clean"
+    }
+   ]
+  },
+  "A3d3": {
+   "runs": [
+    {
+     "file": "result-31292115-015925.json",
+     "block_seconds": 13.634,
+     "bootstraps": 64,
+     "gpu": "NVIDIA A100-SXM4-80GB",
+     "node": "node4213",
+     "clock_verdict": "clean"
+    }
+   ]
+  }
+ },
+ "quality": {
+  "base": {
+   "file": "w12-w714/base.json",
+   "phase": "ft",
+   "mode": "he",
+   "ppl128": 16.779606285349722,
+   "ppl512": 10.935355758180904,
+   "exact": {
+    "file": "w12-w714/base.json",
+    "phase": "ft",
+    "mode": "exact",
+    "ppl128": 16.576199464774366,
+    "ppl512": 10.83705552702678
+   }
+  },
+  "base_zero_shot": {
+   "file": "w6-combo/base.json",
+   "phase": "zero_shot",
+   "mode": "he",
+   "ppl128": 26.44220152131309,
+   "ppl512": 13.775529306822508,
+   "exact": {
+    "file": "w6-combo/base.json",
+    "phase": "zero_shot",
+    "mode": "exact",
+    "ppl128": 26.066425623465562,
+    "ppl512": 13.631056594460846
+   }
+  },
+  "softcap_floor_c12k256": {
+   "file": "w17-c12-sp24/P3A2c12k256_cp7sp24.json",
+   "phase": "ft",
+   "mode": "he",
+   "ppl128": 16.93566505905539,
+   "ppl512": 11.18170065085521
+  },
+  "softcap_floor_plus_silu": {
+   "file": "w17-c12-sp24/P3A2c12k256_A7w128g4x16_F3R16d20L_cp7sp24.json",
+   "phase": "ft",
+   "mode": "he",
+   "ppl128": 16.70703921682636,
+   "ppl512": null,
+   "diverged": "ppl512"
+  },
+  "bilinear_glu_20k": {
+   "file": "w3-f1long-b/F0anneal.json",
+   "phase": "train step 20000",
+   "mode": "exact",
+   "ppl128": 23.836411497855252,
+   "ppl512": 15.418467692807603
+  },
+  "ffn_pruned_equal_cost_5k": {
+   "file": "w15-w714-nobd/W714.json",
+   "phase": "train step 5000",
+   "mode": "exact",
+   "ppl128": 41.24915486153611,
+   "ppl512": 27.09086309214156
+  },
+  "fixed_heads_8_groups_zero_shot": {
+   "file": "w6-p1quota/P1g4t8.json",
+   "phase": "zero_shot",
+   "mode": "he",
+   "ppl128": 27.88089575465571,
+   "ppl512": 14.717523641711953
+  },
+  "sigmoid_attention": {
+   "file": "ft1/A3.json",
+   "phase": "ft",
+   "mode": "he",
+   "ppl128": null,
+   "ppl512": null,
+   "diverged": "ppl128, ppl512"
+  }
+ }
+}

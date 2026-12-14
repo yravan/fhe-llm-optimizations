@@ -1,0 +1,589 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 85b28b6..ba7a307 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -48,4 +48,13 @@ endif()
+ 
+ add_subdirectory(third_party/pybind11 "pybind11_${Python3_VERSION_MINOR}")
+ 
+-add_subdirectory(cerium)
++option(CERIUM_COMPILER_ONLY "Build the DSL and code generator without the GPU runtime" OFF)
++if(CERIUM_COMPILER_ONLY)
++    add_subdirectory(cerium/compiler)
++    add_subdirectory(cerium/python/compiler cerium/python/cerium/compiler)
++    file(COPY cerium/python/cerium DESTINATION "${CMAKE_BINARY_DIR}/cerium/python")
++    file(COPY cerium/python/compiler/ DESTINATION "${CMAKE_BINARY_DIR}/cerium/python/cerium/compiler"
++         FILES_MATCHING PATTERN "*.py")
++else()
++    add_subdirectory(cerium)
++endif()
+diff --git a/benchmarks/llama/llama_cerium.py b/benchmarks/llama/llama_cerium.py
+index 12c1411..38a322b 100644
+--- a/benchmarks/llama/llama_cerium.py
++++ b/benchmarks/llama/llama_cerium.py
+@@ -1883,7 +1883,7 @@ def llama_program_multi_gpu(gpus,num_blocks=1):
+ 
+ 
+ 
+-def main(gpus,num_blocks,prefix):
++def main(gpus,num_blocks,prefix,only_function=None):
+ 
+     global LVL
+     # LVL = 51
+@@ -1969,6 +1969,8 @@ def main(gpus,num_blocks,prefix):
+     else:
+         program = llama_program_multi_gpu(gpus=num_gpus,num_blocks=num_blocks)
+     functions = program.get_functions()
++    if only_function is not None:
++        functions = {only_function: functions[only_function]}
+     skip = []
+     
+     if os.environ.get('LLAMA_SKIP_GLOBAL_FUNCTIONS','1') == '1':
+diff --git a/cerium/python/compiler/CMakeLists.txt b/cerium/python/compiler/CMakeLists.txt
+index 46aeb5c..e1def2b 100644
+--- a/cerium/python/compiler/CMakeLists.txt
++++ b/cerium/python/compiler/CMakeLists.txt
+@@ -19,7 +19,7 @@ pybind11_add_module("cerium_compiler_py_${Python3_VERSION_MINOR}"
+ 
+ target_link_options("cerium_compiler_py_${Python3_VERSION_MINOR}"
+     PRIVATE
+-        "LINKER:--no-as-needed"
++        "$<$<PLATFORM_ID:Linux>:LINKER:--no-as-needed>"
+ )
+ 
+ 
+diff --git a/cluster/cerium.def b/cluster/cerium.def
+new file mode 100644
+index 0000000..ebdbb47
+--- /dev/null
++++ b/cluster/cerium.def
+@@ -0,0 +1,32 @@
++Bootstrap: docker
++From: nvidia/cuda:13.3.0-devel-ubuntu22.04
++
++%files
++    docker/scripts/install_seal.sh /opt/install_seal.sh
++    cluster/python-requirements.txt /opt/python-requirements.txt
++
++%post
++    set -eu
++    export DEBIAN_FRONTEND=noninteractive
++    apt-get update
++    apt-get install -y --no-install-recommends build-essential ca-certificates cmake git g++-12 m4 software-properties-common time wget zlib1g-dev
++    apt-get install -y --allow-change-held-packages libnccl2=2.30.7-1+cuda13.3 libnccl-dev=2.30.7-1+cuda13.3
++    add-apt-repository -y ppa:deadsnakes/ppa
++    apt-get update
++    apt-get install -y python3.12-dev python3.12-venv
++    cd /tmp
++    bash /opt/install_seal.sh
++    rm -rf /tmp/SEAL
++    python3.12 -m venv /opt/cerium-python
++    /opt/cerium-python/bin/pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.9.1+cpu torchvision==0.24.1+cpu
++    /opt/cerium-python/bin/pip install --no-cache-dir -r /opt/python-requirements.txt
++    /opt/cerium-python/bin/pip check
++    rm -rf /var/lib/apt/lists/*
++
++%environment
++    export PATH=/opt/cerium-python/bin:/usr/local/cuda/bin:$PATH
++    export CC=gcc-12 CXX=g++-12 CUDAHOSTCXX=g++-12
++
++%test
++    /usr/local/cuda/bin/nvcc --version
++    /opt/cerium-python/bin/python -c "import fairscale, torch, torchvision, huggingface_hub, tiktoken, psutil"
+diff --git a/cluster/python-requirements.txt b/cluster/python-requirements.txt
+new file mode 100644
+index 0000000..50750ee
+--- /dev/null
++++ b/cluster/python-requirements.txt
+@@ -0,0 +1,8 @@
++fairscale==0.4.13
++huggingface-hub==0.36.2
++numpy==2.2.6
++psutil==7.2.2
++pydantic==2.13.4
++termcolor==3.3.0
++tiktoken==0.13.0
++tqdm==4.68.4
+diff --git a/experiments/__init__.py b/experiments/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/experiments/attention.py b/experiments/attention.py
+new file mode 100644
+index 0000000..2ee277f
+--- /dev/null
++++ b/experiments/attention.py
+@@ -0,0 +1,40 @@
++"""Register one track per run on the Transformers Llama eager prefill path."""
++from transformers import AttentionInterface
++from transformers.masking_utils import AttentionMaskInterface, eager_mask
++from transformers.models.llama.modeling_llama import repeat_kv
++
++from . import nonlinear, streaming, structured
++from .reference import softmax
++
++TRACKS = ("baseline", "structured", "nonlinear", "streaming")
++
++
++def implementation(track):
++    if track == "baseline":
++        return "eager"
++    if track not in TRACKS:
++        raise ValueError(track)
++
++    def forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
++        if dropout:
++            raise ValueError("These prefill experiments use zero attention dropout.")
++        mask = attention_mask
++        if track == "structured":
++            query, key, value, mask = structured.prepare(query, key, value, mask)
++        key = repeat_kv(key, module.num_key_value_groups)
++        value = repeat_kv(value, module.num_key_value_groups)
++        if track == "streaming":
++            output = streaming.attend(query, key, value, mask, scaling)
++        else:
++            scores = (query @ key.transpose(-1, -2)) * scaling
++            if track == "nonlinear":
++                weights = nonlinear.normalize(scores, mask)
++            else:
++                weights = softmax(scores, mask)
++            output = weights @ value
++        return output.transpose(1, 2).contiguous(), None
++
++    name = f"fhe_{track}"
++    AttentionInterface.register(name, forward)
++    AttentionMaskInterface.register(name, eager_mask)
++    return name
+diff --git a/experiments/bootstrap.py b/experiments/bootstrap.py
+new file mode 100644
+index 0000000..2ede56e
+--- /dev/null
++++ b/experiments/bootstrap.py
+@@ -0,0 +1,23 @@
++"""Cerium bootstrap policy. The starter preserves each call's config and levels."""
++import ast
++from pathlib import Path
++
++LLAMA = Path(__file__).resolve().parents[1] / "benchmarks/llama/llama_cerium.py"
++
++
++def encrypted(original, x, config, availableLevels, setScalar=True):
++    return original(x, config, availableLevels, setScalar)
++
++
++def call_sites():
++    for fn in ast.parse(LLAMA.read_text()).body:
++        if isinstance(fn, ast.FunctionDef):
++            for call in ast.walk(fn):
++                if isinstance(call, ast.Call) and getattr(call.func, "id", None) == "bootstrap":
++                    yield fn.name, call.lineno, ast.unparse(call.args[1]), ast.unparse(call.args[2])
++
++
++if __name__ == "__main__":
++    print("Static DSL call sites (loops and branches affect runtime counts)")
++    for fn, line, config, levels in call_sites():
++        print(f"{line:4}  {fn:26} {config:9} {levels}")
+diff --git a/experiments/compile_llama.py b/experiments/compile_llama.py
+new file mode 100644
+index 0000000..a7fdfe5
+--- /dev/null
++++ b/experiments/compile_llama.py
+@@ -0,0 +1,43 @@
++"""Generate the pinned Cerium workload with one optional research hook."""
++import argparse
++from functools import partial
++import os
++from pathlib import Path
++import sys
++
++from . import bootstrap, nonlinear, streaming, structured
++
++HOOKS = {
++    "baseline": {},
++    "bootstrap": {"bootstrap": bootstrap.encrypted},
++    "structured": {"attention": structured.encrypted, "attention_parallel": structured.encrypted},
++    "nonlinear": {"softmax_128x128_vec_function": nonlinear.encrypted},
++    "streaming": {"attention": streaming.encrypted, "attention_parallel": streaming.encrypted},
++}
++
++
++def install(workload, track):
++    for name, hook in HOOKS[track].items():
++        setattr(workload, name, partial(hook, getattr(workload, name)))
++
++
++if __name__ == "__main__":
++    args = argparse.ArgumentParser(description=__doc__)
++    args.add_argument("--track", choices=HOOKS, default="baseline")
++    args.add_argument("--gpus", type=int, choices=(1, 2, 4, 8), default=1)
++    args.add_argument("--blocks", type=int, choices=(1, 4, 8, 12, 16, 32), default=1)
++    args.add_argument("--output", type=Path, required=True)
++    scope = args.add_mutually_exclusive_group()
++    scope.add_argument("--function", help="Emit one named function, e.g. softmax_128x128_vec")
++    scope.add_argument("--entry-only", action="store_true",
++                      help="Emit the block entry function only, for fast comparisons")
++    opts = args.parse_args()
++    if opts.output.exists() and any(opts.output.iterdir()):
++        args.error("Use a new or empty output directory for each compilation")
++    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks/llama"))
++    import llama_cerium
++    install(llama_cerium, opts.track)
++    skip = "1" if opts.entry_only else "0"
++    os.environ.update(LLAMA_SKIP_GLOBAL_FUNCTIONS=skip, LLAMA_SKIP_GPU_LOCAL_FUNCTIONS=skip)
++    opts.output.mkdir(parents=True, exist_ok=True)
++    llama_cerium.main(opts.gpus, opts.blocks, str(opts.output.resolve()) + "/", only_function=opts.function)
+diff --git a/experiments/data.py b/experiments/data.py
+new file mode 100644
+index 0000000..2e7d6ba
+--- /dev/null
++++ b/experiments/data.py
+@@ -0,0 +1,43 @@
++"""Pinned WikiText-2 raw splits and a deterministic next-token workload."""
++from itertools import chain
++
++import pyarrow.parquet as pq
++from huggingface_hub import hf_hub_download
++
++DATASET = "Salesforce/wikitext"
++REVISION = "b08601e04326c79dfdd32d625aee71d232d685c3"
++CONFIG = "wikitext-2-raw-v1"
++SPLITS = ("train", "validation", "test")
++
++
++def parquet(split):
++    if split not in SPLITS:
++        raise ValueError(f"Unknown WikiText split: {split}")
++    return pq.ParquetFile(hf_hub_download(
++        DATASET, f"{CONFIG}/{split}-00000-of-00001.parquet",
++        repo_type="dataset", revision=REVISION,
++    ))
++
++
++def token_blocks(tokenizer, split, context, limit):
++    # One EOS per nonempty row. Adjacent windows overlap by one token so every
++    # next-token target is scored exactly once. Discard the final short window.
++    pending = []
++    produced = 0
++    for batch in parquet(split).iter_batches(batch_size=128, columns=["text"]):
++        rows = [row for row in batch.column(0).to_pylist() if row.strip()]
++        if not rows:
++            continue
++        for ids in tokenizer(rows, add_special_tokens=False, verbose=False).input_ids:
++            pending.extend(chain(ids, [tokenizer.eos_token_id]))
++            while len(pending) > context:
++                yield pending[:context + 1]
++                del pending[:context]
++                produced += 1
++                if produced == limit:
++                    return
++
++
++if __name__ == "__main__":
++    for name in SPLITS:
++        print(f"{name}: {parquet(name).metadata.num_rows:,} rows")
+diff --git a/experiments/evaluate.py b/experiments/evaluate.py
+new file mode 100644
+index 0000000..b1738b7
+--- /dev/null
++++ b/experiments/evaluate.py
+@@ -0,0 +1,107 @@
++"""Measure next-token perplexity and plaintext model-forward time on WikiText-2."""
++import argparse
++import json
++import math
++from pathlib import Path
++import platform
++import resource
++import subprocess
++import sys
++from time import perf_counter
++
++import torch
++from transformers import AutoModelForCausalLM, AutoTokenizer
++
++from . import data
++from .attention import TRACKS, implementation
++
++MODELS = {
++    "smol": ("HuggingFaceTB/SmolLM2-135M", "93efa2f097d58c2a74874c7e644dbc9b0cee75a2"),
++    "llama": ("meta-llama/Llama-3.1-8B", "d04e592bb4f6aa9cfee91e2e20afa771667e1d4b"),
++}
++
++
++def sync(device):
++    if device == "cuda":
++        torch.cuda.synchronize()
++    elif device == "mps":
++        torch.mps.synchronize()
++
++
++@torch.inference_mode()
++def evaluate(opts):
++    model_id, revision = MODELS[opts.model]
++    tokenizer = AutoTokenizer.from_pretrained(model_id, revision=revision)
++    model = AutoModelForCausalLM.from_pretrained(
++        model_id, revision=revision, dtype=opts.dtype,
++        attn_implementation=implementation(opts.track),
++    ).to(opts.device).eval()
++    if opts.adapter:
++        from peft import PeftModel
++
++        trained = json.loads((opts.adapter / "experiment.json").read_text())
++        if (trained["model"], trained["revision"], trained["track"]) != (opts.model, revision, opts.track):
++            raise ValueError("Evaluation model and track must match the adapter's training configuration")
++        model = PeftModel.from_pretrained(model, opts.adapter).eval()
++    total_nll, seconds, count = 0.0, 0.0, 0
++    for block in data.token_blocks(tokenizer, opts.split, opts.context, opts.windows):
++        x = torch.tensor([block], device=opts.device)
++        if count == 0:
++            model(x[:, :-1], use_cache=False)
++            sync(opts.device)
++            if opts.device == "cuda":
++                torch.cuda.reset_peak_memory_stats()
++        sync(opts.device)
++        start = perf_counter()
++        logits = model(x[:, :-1], use_cache=False).logits
++        sync(opts.device)
++        seconds += perf_counter() - start
++        total_nll += torch.nn.functional.cross_entropy(
++            logits[0].float(), x[0, 1:], reduction="sum",
++        ).item()
++        count += 1
++        del logits
++    if count == 0:
++        raise ValueError("No complete windows in this split for the requested context.")
++    tokens = count * opts.context
++    return {
++        "backend": "plaintext_transformers", "track": opts.track, "model": model_id,
++        "model_revision": revision, "dataset": data.DATASET, "dataset_config": data.CONFIG,
++        "dataset_revision": data.REVISION, "split": opts.split, "first_windows": count,
++        "context_tokens": opts.context, "scored_tokens": tokens, "perplexity": math.exp(total_nll / tokens),
++        "adapter": str(opts.adapter) if opts.adapter else None,
++        "batch_size": 1, "warmup_windows": 1, "mean_prefill_ms": seconds * 1000 / count,
++        "peak_process_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024),
++        "peak_torch_cuda_allocated_bytes": torch.cuda.max_memory_allocated() if opts.device == "cuda" else None,
++        "device": opts.device, "machine": platform.machine(), "system": platform.platform(),
++        "gpu": torch.cuda.get_device_name() if opts.device == "cuda" else None,
++        "dtype": str(model.dtype), "torch": str(torch.__version__),
++        "git_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
++        "dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], text=True)),
++    }
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--track", choices=TRACKS, default="baseline")
++    parser.add_argument("--model", choices=MODELS, default="smol")
++    parser.add_argument("--split", choices=data.SPLITS, default="validation")
++    parser.add_argument("--context", type=int, default=128)
++    parser.add_argument("--windows", type=int, default=4, help="First N windows, or 0 for the full split")
++    parser.add_argument("--device", choices=["cpu", "mps", "cuda"], default="cpu")
++    parser.add_argument("--dtype", choices=["float32", "float16", "bfloat16"], default="float32")
++    parser.add_argument("--output", type=Path)
++    parser.add_argument("--adapter", type=Path, help="Adapter directory from experiments.finetune")
++    opts = parser.parse_args()
++    if opts.context < 1 or opts.windows < 0:
++        parser.error("context must be positive and windows must be nonnegative")
++    result = json.dumps(evaluate(opts), indent=2, allow_nan=False)
++    if opts.output:
++        opts.output.parent.mkdir(parents=True, exist_ok=True)
++        with opts.output.open("x") as fp:
++            print(result, file=fp)
++    print(result)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/experiments/finetune.py b/experiments/finetune.py
+new file mode 100644
+index 0000000..13851e6
+--- /dev/null
++++ b/experiments/finetune.py
+@@ -0,0 +1,54 @@
++"""Fit a LoRA adapter on the same plaintext attention operator used for evaluation."""
++import argparse
++import json
++from pathlib import Path
++
++from peft import LoraConfig, get_peft_model
++import torch
++from transformers import AutoModelForCausalLM, AutoTokenizer
++
++from .attention import TRACKS, implementation
++from .data import token_blocks
++from .evaluate import MODELS
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--model", choices=MODELS, default="smol")
++    parser.add_argument("--track", choices=TRACKS, default="baseline")
++    parser.add_argument("--context", type=int, default=128)
++    parser.add_argument("--steps", type=int, default=1)
++    parser.add_argument("--lr", type=float, default=1e-4)
++    parser.add_argument("--device", choices=["cpu", "mps", "cuda"], default="cpu")
++    parser.add_argument("--dtype", choices=["float32", "float16", "bfloat16"], default="float32")
++    parser.add_argument("--output", type=Path, required=True)
++    args = parser.parse_args()
++    if args.steps < 1 or args.context < 1 or args.lr <= 0 or args.output.exists():
++        parser.error("Use positive steps, context and learning rate, and a new output path")
++    torch.manual_seed(7)
++    model_id, revision = MODELS[args.model]
++    tokenizer = AutoTokenizer.from_pretrained(model_id, revision=revision)
++    base = AutoModelForCausalLM.from_pretrained(model_id, revision=revision, dtype=args.dtype,
++                                               attn_implementation=implementation(args.track))
++    model = get_peft_model(base, LoraConfig(r=8, lora_alpha=16, target_modules=["q_proj", "v_proj"],
++                                            task_type="CAUSAL_LM")).to(args.device).train()
++    optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=args.lr)
++    step = 0
++    for step, block in enumerate(token_blocks(tokenizer, "train", args.context, args.steps), start=1):
++        x = torch.tensor([block], device=args.device)
++        logits = model(x[:, :-1], use_cache=False).logits
++        loss = torch.nn.functional.cross_entropy(logits[0].float(), x[0, 1:])
++        optimizer.zero_grad()
++        loss.backward()
++        optimizer.step()
++        print(f"step {step}: train loss {loss.item():.4f}")
++    if step != args.steps:
++        raise ValueError(f"Training split yielded only {step} full windows")
++    args.output.mkdir(parents=True, exist_ok=False)
++    model.save_pretrained(args.output)
++    metadata = {**vars(args), "output": str(args.output), "revision": revision, "split": "train", "seed": 7}
++    (args.output / "experiment.json").write_text(json.dumps(metadata, indent=2) + "\n")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/experiments/nonlinear.py b/experiments/nonlinear.py
+new file mode 100644
+index 0000000..046ceee
+--- /dev/null
++++ b/experiments/nonlinear.py
+@@ -0,0 +1,10 @@
++"""Replace this normalization with the candidate used for calibration and inference."""
++from .reference import softmax
++
++
++def normalize(scores, mask):
++    return softmax(scores, mask)
++
++
++def encrypted(original, suffix=""):
++    return original(suffix)
+diff --git a/experiments/profile.py b/experiments/profile.py
+new file mode 100644
+index 0000000..29e99aa
+--- /dev/null
++++ b/experiments/profile.py
+@@ -0,0 +1,30 @@
++"""Inventory compiled instructions per function and GPU partition."""
++import argparse
++from collections import Counter
++from pathlib import Path
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("output", type=Path)
++    args = parser.parse_args()
++    files = sorted(args.output.glob("*/partition_*/ll.functions"))
++    if not files:
++        parser.error(f"No Cerium partitions under {args.output}")
++    for path in files:
++        types = Counter()
++        calls = Counter()
++        with path.open() as code:
++            for line in code:
++                key, _, value = line.strip().partition(":")
++                if key == ".type":
++                    types[value.strip()] += 1
++                elif key == ".function_name" and value.strip():
++                    calls[value.strip().split("(")[0]] += 1
++        print(f"{path.parent.parent.name}/{path.parent.name}: {dict(types)}")
++        if calls:
++            print(f"  direct call sites: {dict(calls)}")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/experiments/reference.py b/experiments/reference.py
+new file mode 100644
+index 0000000..2b8c048
+--- /dev/null
++++ b/experiments/reference.py
+@@ -0,0 +1,8 @@
++"""Plaintext causal softmax shared by the starter experiments."""
++import torch
++
++
++def softmax(scores, mask):
++    if mask is not None:
++        scores = scores + mask
++    return torch.softmax(scores, dim=-1, dtype=torch.float32).to(scores.dtype)
+diff --git a/experiments/smoke.py b/experiments/smoke.py
+new file mode 100644
+index 0000000..611de1d
+--- /dev/null
++++ b/experiments/smoke.py
+@@ -0,0 +1,30 @@
++"""Offline regression check for the unmodified plaintext hooks and causal masking."""
++import torch
++from transformers import LlamaConfig, LlamaForCausalLM
++
++from .attention import TRACKS, implementation
++from .bootstrap import call_sites
++
++
++@torch.inference_mode()
++def main():
++    torch.manual_seed(7)
++    config = LlamaConfig(vocab_size=128, hidden_size=32, intermediate_size=64,
++                         num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
++                         attn_implementation="eager")
++    model = LlamaForCausalLM(config).eval()
++    inputs = torch.randint(config.vocab_size, (1, 16))
++    baseline = model(inputs, use_cache=False).logits
++    for track in TRACKS[1:]:
++        model.set_attn_implementation(implementation(track))
++        logits = model(inputs, use_cache=False).logits
++        torch.testing.assert_close(logits, baseline)
++        changed = inputs.clone()
++        changed[:, 8:] = 0
++        torch.testing.assert_close(model(changed, use_cache=False).logits[:, :8], logits[:, :8])
++        print(f"{track}: logits and causal prefix match")
++    print(f"bootstrap: {len(list(call_sites()))} static sites in the Cerium Llama DSL")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/experiments/streaming.py b/experiments/streaming.py
+new file mode 100644
+index 0000000..73f9142
+--- /dev/null
++++ b/experiments/streaming.py
+@@ -0,0 +1,11 @@
++"""Dense reference for experimenting with blocked causal attention."""
++from .reference import softmax
++
++
++def attend(query, key, value, mask, scale):
++    scores = (query @ key.transpose(-1, -2)) * scale
++    return softmax(scores, mask) @ value
++
++
++def encrypted(original, x, prefix, block, testOutputPredicate):
++    return original(x, prefix, block, testOutputPredicate)
+diff --git a/experiments/structured.py b/experiments/structured.py
+new file mode 100644
+index 0000000..0217bf3
+--- /dev/null
++++ b/experiments/structured.py
+@@ -0,0 +1,9 @@
++"""Structured attention reduction. Preserve the causal mask in every variant."""
++
++def prepare(query, key, value, mask):
++    # Start with a full causal window and the original query/KV head groups.
++    return query, key, value, mask
++
++
++def encrypted(original, x, prefix, block, testOutputPredicate):
++    return original(x, prefix, block, testOutputPredicate)

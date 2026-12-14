@@ -1,0 +1,11 @@
+--- a/benchmarks/llama/llama_runner.py	2026-12-02 01:08:55
++++ b/benchmarks/llama/llama_runner.py	2026-12-02 01:08:55
+@@ -1011,6 +1011,8 @@
+     cerium_function_setups.append(create_cerium_function_setup(base_name,f"ffn_matmul_vw_{gpus}gpu",GENERATE_EVALKEYS2,GENERATE_PLAINTEXTS2))
+     cerium_function_setups.append(create_cerium_function_setup(base_name,"silu",GENERATE_EVALKEYS,GENERATE_PLAINTEXTS))
+     cerium_function_setups.append(create_cerium_function_setup(base_name,f"ffn_matmul_o_{gpus}gpu",GENERATE_EVALKEYS2,GENERATE_PLAINTEXTS2))
++    if Path(f"{base_name}/p1_public_av").is_dir():  # P1 hook (softmax-silu/cerium/hooks/p1_fixed_heads.py)
++        cerium_function_setups.append(create_cerium_function_setup(base_name,"p1_public_av",GENERATE_EVALKEYS,GENERATE_PLAINTEXTS))
+ 
+     if gpus > 1:
+         cerium_function_setups.append(create_cerium_function_setup(base_name,f"attention_score_softmax_{gpus}gpu",GENERATE_EVALKEYS2,GENERATE_PLAINTEXTS2))
